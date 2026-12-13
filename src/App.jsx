@@ -2,23 +2,13 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { supabase } from './supabase'
 import './App.css'
 
-const CATS = ['Greens', 'Herbs', 'Vegetables', 'Roots', 'Fruit']
-const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+import { CATS, formatDate, ymd, money, priceLabel, cutoffLabel, toLocalInput, fromLocalInput, num, APP_URL, PHONE } from './lib'
+import Accounts from './Accounts'
+import Orders from './Orders'
 
 function genId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6) }
 
-function formatDate(s) {
-  if (!s) return ''
-  const [y, m, d] = s.split('-').map(Number)
-  return MONTHS[m - 1] + ' ' + d + ', ' + y
-}
-
-// Local-date YYYY-MM-DD (toISOString would shift to UTC and can land on the wrong day at night)
-function ymd(d) {
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-}
-
-// Next Monday (or tomorrow's Monday if today is Sunday) — same rule as before
+// Next Monday (or tomorrow's Monday if today is Sunday)
 function defaultDate() {
   const d = new Date()
   const day = d.getDay()
@@ -171,12 +161,15 @@ function Builder() {
     <>
       <div className="tabs">
         <button className={tab === 'weekly' ? 'tab active' : 'tab'} onClick={() => setTab('weekly')}>Weekly list</button>
+        <button className={tab === 'orders' ? 'tab active' : 'tab'} onClick={() => setTab('orders')}>Orders</button>
+        <button className={tab === 'accounts' ? 'tab active' : 'tab'} onClick={() => setTab('accounts')}>Accounts</button>
         <button className={tab === 'master' ? 'tab active' : 'tab'} onClick={() => setTab('master')}>Master list</button>
       </div>
       {loadErr && <div className="panel error">Couldn't load items: {loadErr}</div>}
-      {tab === 'weekly'
-        ? <Weekly items={items.filter(i => i.active !== false)} loading={loading} />
-        : <Master items={items} setItems={setItems} loading={loading} />}
+      {tab === 'weekly' && <Weekly items={items.filter(i => i.active !== false)} loading={loading} />}
+      {tab === 'orders' && <Orders />}
+      {tab === 'accounts' && <Accounts />}
+      {tab === 'master' && <Master items={items} setItems={setItems} loading={loading} />}
     </>
   )
 }
@@ -208,7 +201,7 @@ function Weekly({ items, loading }) {
     if (ids.length) {
       const { data: rows } = await supabase.from('wholesale_week_items').select('*').in('week_id', ids)
       for (const r of rows || []) {
-        if (w && r.week_id === w.id) sel[r.item_id] = { checked: r.checked, price_override: r.price_override || '', note: r.note || '' }
+        if (w && r.week_id === w.id) sel[r.item_id] = { checked: r.checked, price_override: r.price_override_num ?? '', note: r.note || '' }
         if (p && r.week_id === p.id && r.checked) prev.add(r.item_id)
       }
     }
@@ -244,7 +237,7 @@ function Weekly({ items, loading }) {
   function saveRow(itemId, row) {
     return track(supabase.from('wholesale_week_items').upsert({
       week_id: week.id, item_id: itemId,
-      checked: row.checked, price_override: row.price_override || null, note: row.note || null,
+      checked: row.checked, price_override_num: num(row.price_override), note: row.note || null,
       updated_at: new Date().toISOString(),
     }))
   }
@@ -267,11 +260,10 @@ function Weekly({ items, loading }) {
   }
 
   function updateCutoff(val) {
-    setWeek(w => ({ ...w, cutoff: val }))
-    clearTimeout(timers.current.__cutoff)
-    timers.current.__cutoff = setTimeout(() => track(
-      supabase.from('wholesale_weeks').update({ cutoff: val, updated_at: new Date().toISOString() }).eq('id', week.id)
-    ), 600)
+    const iso = fromLocalInput(val)
+    if (!iso) return
+    setWeek(w => ({ ...w, cutoff_at: iso }))
+    track(supabase.from('wholesale_weeks').update({ cutoff_at: iso, updated_at: new Date().toISOString() }).eq('id', week.id))
   }
 
   async function markSent() {
@@ -305,19 +297,21 @@ function Weekly({ items, loading }) {
       out += cat.toUpperCase() + '\n'
       list.forEach(it => {
         const s = selections[it.id]
-        const price = s?.price_override || it.price
+        const price = num(s?.price_override) ?? it.price_num
         const note = s?.note || ''
         out += '  • ' + it.name
-        if (price) out += ' — ' + price + (it.unit ? '/' + it.unit : '')
+        if (price !== null && price !== undefined) out += ' — ' + priceLabel(price, it.unit)
         if (note) out += ' (' + note + ')'
         out += '\n'
       })
       out += '\n'
     })
     out += '─'.repeat(36) + '\n'
-    out += 'To order, ****reply by ' + (week?.cutoff || 'Thursday noon') + '. ****\n'
+    out += 'ORDER ONLINE: ' + APP_URL + '?o=*|ORDERCODE|*\n'
+    out += 'or reply to this email with quantities.\n'
+    out += '****Order by ' + (cutoffLabel(week?.cutoff_at) || 'Sunday noon') + '. ****\n'
     out += '****Delivery Tuesday. ****\n'
-    out += 'Questions? 641-903-1942\n'
+    out += 'Questions? ' + PHONE + '\n'
     out += 'www.twistedriverfarm.com'
     return out
   }
@@ -343,7 +337,7 @@ function Weekly({ items, loading }) {
           </div>
           <div className="field">
             <label>Order cutoff</label>
-            <input type="text" value={week?.cutoff ?? ''} disabled={!week} onChange={e => updateCutoff(e.target.value)} />
+            <input type="datetime-local" value={toLocalInput(week?.cutoff_at)} disabled={!week} onChange={e => updateCutoff(e.target.value)} />
           </div>
         </div>
 
@@ -377,9 +371,10 @@ function Weekly({ items, loading }) {
                   return (
                     <div key={it.id} className={sel.checked ? 'week-item on' : 'week-item'}>
                       <input type="checkbox" checked={!!sel.checked} onChange={e => toggleItem(it.id, e.target.checked)} />
-                      <span className="wi-name">{it.name}</span>
-                      <input className="wi-price" type="text" value={sel.price_override || ''}
-                        placeholder={(it.price || '') + (it.unit ? '/' + it.unit : '')}
+                      <span className="wi-name">{it.name}{it.unit ? <span className="wi-unit"> /{it.unit}</span> : null}</span>
+                      <input className="wi-price" type="number" step="0.01" min="0" value={sel.price_override ?? ''}
+                        title="Price this week only (blank = list price)"
+                        placeholder={money(it.price_num) || '?'}
                         onChange={e => updateField(it.id, 'price_override', e.target.value)} />
                       <input className="wi-note" type="text" value={sel.note || ''} placeholder="note (optional)"
                         onChange={e => updateField(it.id, 'note', e.target.value)} />
@@ -402,7 +397,7 @@ function Weekly({ items, loading }) {
               <div><span className="diff-label drop">Dropped ({dropped.length})</span>{dropped.length ? dropped.map(i => i.name).join(', ') : '—'}</div>
               {overrides.length > 0 && (
                 <div><span className="diff-label over">Price overrides ({overrides.length})</span>
-                  {overrides.map(i => i.name + ' ' + selections[i.id].price_override).join(', ')}</div>
+                  {overrides.map(i => i.name + ' ' + money(selections[i.id].price_override) + ' (list ' + money(i.price_num) + ')').join(', ')}</div>
               )}
               {notes.length > 0 && (
                 <div><span className="diff-label note">Notes going out ({notes.length})</span>
@@ -425,7 +420,7 @@ function Weekly({ items, loading }) {
           </button>
           {week.status === 'sent'
             ? <button className="link-btn" onClick={markDraft}>Undo “sent”</button>
-            : <button className="btn-outline wide" onClick={markSent} disabled={!selected.length}>Mark this week as sent</button>}
+            : <button className="btn-outline wide" onClick={markSent} disabled={!selected.length}>Mark sent &amp; open online ordering</button>}
         </div>
       )}
     </div>
@@ -448,7 +443,8 @@ function Master({ items, setItems, loading }) {
 
   async function addItem() {
     if (!newName.trim()) return
-    const item = { id: genId(), cat: newCat, name: newName.trim(), price: newPrice.trim(), unit: newUnit.trim(), sort_order: 0, active: true }
+    const p = num(newPrice)
+    const item = { id: genId(), cat: newCat, name: newName.trim(), price: p === null ? '' : money(p), price_num: p, unit: newUnit.trim() || null, sort_order: 0, active: true }
     const { error } = await supabase.from('wholesale_items').insert(item)
     if (error) { setErr(error.message); return }
     setErr('')
@@ -465,7 +461,8 @@ function Master({ items, setItems, loading }) {
   async function saveEdit(id) {
     const f = editFields[id]
     if (!f) return
-    const updates = { cat: f.cat, name: f.name || items.find(i => i.id === id).name, price: f.price, unit: f.unit }
+    const p = num(f.price)
+    const updates = { cat: f.cat, name: f.name || items.find(i => i.id === id).name, price: p === null ? '' : money(p), price_num: p, unit: f.unit?.trim() || null }
     const { error } = await supabase.from('wholesale_items').update(updates).eq('id', id)
     if (error) { setErr(error.message); return }
     setItems(prev => prev.map(i => i.id === id ? { ...i, ...updates } : i))
@@ -474,7 +471,7 @@ function Master({ items, setItems, loading }) {
 
   function startEdit(item) {
     if (editingId === item.id) { setEditingId(null); return }
-    setEditFields(prev => ({ ...prev, [item.id]: { cat: item.cat, name: item.name, price: item.price || '', unit: item.unit || '' } }))
+    setEditFields(prev => ({ ...prev, [item.id]: { cat: item.cat, name: item.name, price: item.price_num ?? '', unit: item.unit || '' } }))
     setEditingId(item.id)
   }
 
@@ -499,7 +496,7 @@ function Master({ items, setItems, loading }) {
           </div>
           <div className="field short">
             <label>Price</label>
-            <input type="text" value={newPrice} onChange={e => setNewPrice(e.target.value)} placeholder="$4" />
+            <input type="number" step="0.01" min="0" value={newPrice} onChange={e => setNewPrice(e.target.value)} placeholder="4.00" />
           </div>
           <div className="field short">
             <label>Unit</label>
@@ -535,7 +532,7 @@ function Master({ items, setItems, loading }) {
                   </div>
                   <div className="field short">
                     <label>Price</label>
-                    <input type="text" value={editFields[it.id]?.price} onChange={e => updateEditField(it.id, 'price', e.target.value)} />
+                    <input type="number" step="0.01" min="0" value={editFields[it.id]?.price} onChange={e => updateEditField(it.id, 'price', e.target.value)} />
                   </div>
                   <div className="field short">
                     <label>Unit</label>
@@ -547,7 +544,9 @@ function Master({ items, setItems, loading }) {
               ) : (
                 <div key={it.id} className="master-item">
                   <span className="mi-name">{it.name}</span>
-                  <span className="mi-price">{it.price}{it.unit ? '/' + it.unit : ''}</span>
+                  <span className={it.price_num == null || !it.unit ? 'mi-price warn' : 'mi-price'} title={it.price_num == null ? 'No number price yet' : !it.unit ? 'No unit' : ''}>
+                    {it.price_num != null ? priceLabel(it.price_num, it.unit) : (it.price || 'no price') + ' ⚠'}{it.price_num != null && !it.unit ? ' ⚠' : ''}
+                  </span>
                   <button className="btn-outline sm" onClick={() => startEdit(it)}>Edit</button>
                   <button className="btn-danger" title="Archive (can be restored)" onClick={() => setActive(it.id, false)}>×</button>
                 </div>
@@ -565,7 +564,7 @@ function Master({ items, setItems, loading }) {
           {showArchived && archived.map(it => (
             <div key={it.id} className="master-item archived">
               <span className="mi-name">{it.name}</span>
-              <span className="mi-price">{it.price}{it.unit ? '/' + it.unit : ''}</span>
+              <span className="mi-price">{priceLabel(it.price_num, it.unit) || it.price}</span>
               <button className="btn-outline sm" onClick={() => setActive(it.id, true)}>Restore</button>
             </div>
           ))}

@@ -19,9 +19,19 @@ before running it.
 - 001_lockdown_and_saved_weeks.sql — login required for everything,
   items archive instead of delete, each week's list is saved and starts as a
   copy of the previous week.
+- 002_accounts_and_orders.sql — buyer accounts with private order codes,
+  online orders (buyers go only through get_order_form / submit_order),
+  prices as numbers, a real cutoff time per week (Sunday noon before delivery).
+
+## Buyer ordering
+Each account has an order code. Its link is `<app>/?o=<code>`. Put the code
+in each wholesale contact's Mailchimp merge field ORDERCODE; the weekly text
+uses `*|ORDERCODE|*`. Ordering opens when a week is marked sent and closes
+at that week's cutoff.
 
 ## Roadmap
-1. Saved weekly list + lock-down  ← v2.0 (this)
-2. Crops with pack sizes, numeric prices, "usual months"
-3. Buyer order page (per-account link) + orders view (harvest totals, pack lists)
-4. App-built email with "Order this week" / "Reply with order" buttons
+1. Saved weekly list + lock-down — v2.0
+2. Buyer accounts, order page, orders view, numeric prices — v3.0
+3. Order notification emails (to Steve, confirmation to buyer)
+4. Crops grouped with pack sizes, "usual months" sorting
+5. App-built HTML email with "Order this week" / "Reply with order" buttons
